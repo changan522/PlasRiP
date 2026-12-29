@@ -11,6 +11,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import pandas as pd
 
+from .utils.fasta import atomic_cache_file, fasta_cache_key, validate_unique_ids
+
 def _msg(msg: str, show_progress: bool = True, is_err: bool = False) -> None:
     if not show_progress:
         return
@@ -132,6 +134,7 @@ def run_mobility(
     show_progress: bool = True,
 ) -> pd.DataFrame:
     genome_fastas = list(genome_fastas)
+    validate_unique_ids(genome_fastas, key=lambda p: os.path.splitext(os.path.basename(p))[0])
     os.makedirs(outdir, exist_ok=True)
     all_rows: List[Dict[str, Any]] = []
     for gpath in genome_fastas:
@@ -139,25 +142,30 @@ def run_mobility(
         if not os.path.isfile(gpath):
             _msg(f"[mobility] WARN: input FASTA not found, skip: {gpath}", show_progress=show_progress, is_err=True)
             continue
-        g_dir = os.path.dirname(gpath)
         g_name = os.path.basename(gpath)
         base_no_ext = os.path.splitext(g_name)[0]
-        protein_faa = os.path.join(g_dir, f"{base_no_ext}protein.fasta")
-        prodigal_cmd = ["prodigal", "-a", protein_faa, "-p", prodigal_mode, "-i", gpath]
-        if prodigal_g is not None:
-            prodigal_cmd += ["-g", str(prodigal_g)]
-        if prodigal_quiet:
-            prodigal_cmd.append("-q")
+        key = fasta_cache_key(
+            gpath, prodigal_mode, prodigal_g, os.path.abspath(models_dir),
+            macsy_evalue_search, macsy_i_evalue_sel, macsy_coverage_profile, macsy_no_cut_ga,
+        )
+        workdir = os.path.join(outdir, base_no_ext, key)
+        protein_faa = os.path.join(workdir, f"{base_no_ext}protein.fasta")
         try:
-            _run_cmd(prodigal_cmd, show_progress=show_progress)
+            with atomic_cache_file(protein_faa) as staged:
+                prodigal_cmd = ["prodigal", "-a", staged, "-p", prodigal_mode, "-i", gpath]
+                if prodigal_g is not None:
+                    prodigal_cmd += ["-g", str(prodigal_g)]
+                if prodigal_quiet:
+                    prodigal_cmd.append("-q")
+                _run_cmd(prodigal_cmd, show_progress=show_progress)
         except Exception:
-            if not _is_nonempty_fasta(protein_faa):
-                all_rows.append(_empty_row(base_no_ext))
-                continue
+            # Neither a partial file nor a previous run's output belongs to this attempt.
+            all_rows.append(_empty_row(base_no_ext))
+            continue
         if not _is_nonempty_fasta(protein_faa):
             all_rows.append(_empty_row(base_no_ext))
             continue
-        msf_outdir = os.path.join(outdir, base_no_ext)
+        msf_outdir = os.path.join(workdir, "macsyfinder")
         os.makedirs(msf_outdir, exist_ok=True)
         macsy_cmd = ["macsyfinder", "--models", "CONJScan/Plasmids", "all", "--sequence-db", protein_faa, "--db-type", "ordered_replicon", "--replicon-topology", "circular", "--models-dir", models_dir, "-o", msf_outdir]
         if macsy_evalue_search is not None:

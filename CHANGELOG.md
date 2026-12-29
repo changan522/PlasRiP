@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1 — 2026-12-29
+
+- Use Python 3.11 in the supplied Conda environment and require ABRicate 1.0.1 for the modules that use it.
+- Preserve dots and leading zeros in IDs, reject duplicate output IDs and separate caches by input and settings.
+- Distinguish failed scans from successful scans with no hits. Keep column headers for empty hit tables.
+- Report sample failures through exit codes. A failed MPC member comparison now marks the assignment as failed instead of falling back to the representative.
+- Check dependencies and model resources during installation verification.
+
 ## v0.3.0 — 2026-10-14
 
 - Rename the Mash-based reference clusters from PTU to MPC throughout the current software interface.

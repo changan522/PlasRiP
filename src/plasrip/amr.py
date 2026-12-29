@@ -14,6 +14,10 @@ from typing import List, Optional
 import pandas as pd
 from tqdm import tqdm
 
+from .exceptions import PlasRipDependencyError
+from .utils.fasta import validate_unique_ids
+from .utils.validate import require_abricate_version
+
 VERBOSE = True
 
 def log(msg: str) -> None:
@@ -22,6 +26,10 @@ def log(msg: str) -> None:
 
 _ABRICATE_SUPPORTS_THREADS: Optional[bool] = None
 _ABRICATE_THREADS_WARNED: bool = False
+
+class AbricateRunError(PlasRipDependencyError):
+    """An ABRicate scan failed before it could return a valid result."""
+
 
 def _abricate_supports_threads() -> bool:
     global _ABRICATE_SUPPORTS_THREADS
@@ -44,6 +52,7 @@ def run_abricate_on_fasta(
     verbose: bool = True,
 ) -> pd.DataFrame:
     global _ABRICATE_THREADS_WARNED
+    require_abricate_version()
     cmd: List[str] = ["abricate", "--db", db]
     if threads and threads > 1 and _abricate_supports_threads():
         cmd += ["--threads", str(threads)]
@@ -61,11 +70,15 @@ def run_abricate_on_fasta(
     try:
         proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as e:
-        if verbose:
-            log(f"[ERROR] abricate failed on {os.path.basename(fasta)}")
-            if e.stderr:
-                log(e.stderr.strip())
-        return pd.DataFrame()
+        detail = (e.stderr or "").strip()
+        raise AbricateRunError(
+            f"ABRicate failed on {os.path.basename(fasta)} (db={db}, exit={e.returncode})"
+            + (f": {detail}" if detail else "")
+        ) from e
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise AbricateRunError(
+            f"ABRicate failed on {os.path.basename(fasta)} (db={db}): {e}"
+        ) from e
     out = proc.stdout.strip()
     if not out:
         return pd.DataFrame()
@@ -94,6 +107,7 @@ def run_amr_pipeline(
     show_progress: bool = True,
 ) -> pd.DataFrame:
     global VERBOSE
+    validate_unique_ids(input_fastas, key=os.path.basename)
     VERBOSE = show_progress
     fastas: List[str] = []
     for p in input_fastas:

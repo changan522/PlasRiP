@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ..exceptions import PlasRipInputError
 
@@ -29,11 +33,58 @@ def validate_fasta(path: str | Path) -> bool:
     return False
 
 
+def validate_unique_ids(paths, key=None) -> None:
+    """Check the actual output IDs before a batch creates or resets any files."""
+    seen = {}
+    for path in paths:
+        if key is None:
+            # Work directories use the supplied name, validated inputs the symlink target.
+            # Path.stem and splitext differ for names ending in a dot.
+            p = Path(path)
+            target = p.expanduser().resolve()
+            ids = (p.stem, target.stem, os.path.splitext(p.name)[0], os.path.splitext(target.name)[0])
+        else:
+            ids = (key(path),)
+        for sample_id in dict.fromkeys(ids):
+            if sample_id in (".", ".."):
+                raise PlasRipInputError(f"Reserved sample ID {sample_id!r}: {path}")
+            previous = seen.get(sample_id)
+            if previous is not None:
+                raise PlasRipInputError(
+                    f"Duplicate PLASMID ID {sample_id!r}: {previous} and {path}. "
+                    "Use unique input file names."
+                )
+            seen[sample_id] = path
+
+
+def fasta_cache_key(path, *settings) -> str:
+    """Distinguish sources even when the file name, size and mtime are identical."""
+    digest = hashlib.sha256()
+    for value in (os.path.abspath(path), *settings):
+        digest.update(os.fsencode(str(value)) + b"\0")
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@contextmanager
+def atomic_cache_file(path):
+    """Publish a cache entry only after its writer succeeds."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / target.name
+        yield str(staged)
+        os.replace(staged, target)
+
+
 def validate_fastas(paths: list[str | Path]) -> list[str]:
     """Validate multiple FASTA files and return absolute string paths."""
     if not paths:
         raise PlasRipInputError("No input FASTA file was provided.")
 
+    validate_unique_ids(paths)
     valid: list[str] = []
     for path in paths:
         raw = str(path)

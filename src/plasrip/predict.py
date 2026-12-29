@@ -22,7 +22,9 @@ from .config import (
 from .hostrange_features import extract_plasmid_features
 from .hostrange_model import score_hosts
 from .hostrange_postprocess import postprocess_host_scores
+from .exceptions import PlasRipConfigError, PlasRipDataError, PlasRipDependencyError, record_failures
 from .utils.console import (
+    run_command,
     print_done,
     print_error,
     print_final_summary,
@@ -30,8 +32,8 @@ from .utils.console import (
     print_info,
     print_plasmid_header,
     print_step,
-    print_warn,
 )
+from .utils.fasta import validate_unique_ids
 from .utils.io import append_tsv, ensure_dir, reset_tsv
 from .utils.logging import close_logger, setup_logger
 from .utils.validate import validate_model_dir
@@ -80,6 +82,7 @@ def run_host_prediction(
     log_file: str | None = None,
     quiet: bool = False,
 ) -> dict:
+    validate_unique_ids(input_fastas)
     out_root, cache_root, model_files = _prepare_predict_environment(model_dir, out_dir, cache_dir, overwrite)
     model_root = str(model_files["root"])
     model_name = str(model_files.get("model_name") or DEFAULT_MODEL_FILENAME)
@@ -92,7 +95,7 @@ def run_host_prediction(
     all_score_frames: list[pd.DataFrame] = []
     total = len(input_fastas)
     completed = 0
-    failed = 0
+    failures: list[str] = []
 
     try:
         _reset_predict_outputs(out_root, output_all_scores=output_all_scores)
@@ -135,13 +138,9 @@ def run_host_prediction(
 
                 _append_predict_outputs(results, out_root, output_all_scores=output_all_scores)
 
-                if not results["hostrange"].empty:
+                if not results["hostrange"].empty and not quiet:
                     top1 = str(results["hostrange"].iloc[0].get("Predicted_host_top1", ""))
-                    if not quiet:
-                        print_done(f"{Path(fasta).name} :: top1 host = {top1}")
-                else:
-                    if not quiet:
-                        print_warn(f"{Path(fasta).name} :: no host prediction rows produced")
+                    print_done(f"{Path(fasta).name} :: top1 host = {top1}")
 
                 hostrange_frames.append(results.get("hostrange", pd.DataFrame()))
                 top_hit_frames.append(results.get("top_hits", pd.DataFrame()))
@@ -149,25 +148,32 @@ def run_host_prediction(
                 set_frames.append(results.get("set_df", pd.DataFrame()))
                 if output_all_scores and "all_scores" in results:
                     all_score_frames.append(results["all_scores"])
+                if results["hostrange"].empty:
+                    raise RuntimeError("no host prediction rows produced")
                 completed += 1
                 logger.info("Completed plasmid: %s", fasta)
+            except (PlasRipConfigError, PlasRipDataError, PlasRipDependencyError):
+                logger.exception("Fatal error while processing %s", fasta)
+                raise
             except Exception as exc:  # pragma: no cover
-                failed += 1
+                failures.append(f"{Path(fasta).name} :: {exc}")
                 logger.exception("Failed plasmid: %s", fasta)
                 if not quiet:
                     print_error(f"{Path(fasta).name} :: {exc}")
                 continue
 
         if not quiet:
-            print_final_summary(total=total, completed=completed, failed=failed, out_dir=out_root)
+            print_final_summary(total=total, completed=completed, failed=len(failures), out_dir=out_root)
 
-        return {
+        output = {
             "hostrange": pd.concat(hostrange_frames, ignore_index=True) if hostrange_frames else pd.DataFrame(),
             "top_hits": pd.concat(top_hit_frames, ignore_index=True) if top_hit_frames else pd.DataFrame(),
             "taxonomy": pd.concat(taxonomy_frames, ignore_index=True) if taxonomy_frames else pd.DataFrame(),
             "set_df": pd.concat(set_frames, ignore_index=True) if set_frames else pd.DataFrame(),
             "all_scores": pd.concat(all_score_frames, ignore_index=True) if all_score_frames else pd.DataFrame(),
         }
+        record_failures(output["hostrange"], failures)
+        return output
     finally:
         close_logger(logger)
 
@@ -192,9 +198,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main() -> int:
     args = build_parser().parse_args()
-    run_host_prediction(
+    return run_command(
+        run_host_prediction, "hostrange",
         input_fastas=args.input,
         model_dir=args.model_dir,
         out_dir=args.out_dir,
@@ -214,4 +221,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

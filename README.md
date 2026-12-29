@@ -9,7 +9,7 @@
 
 Starting from one or more plasmid FASTA files, PlasRiP integrates candidate host-spectrum prediction, MPC/PGG assignment, antimicrobial-resistance (AMR) gene screening, replicon typing, mobility prediction, and final report generation into a single command-line workflow.
 
-> **Software version:** v0.3.0  
+> **Software version:** v0.3.1\
 > **Reference database:** PlasRiP Reference Database v3.0  
 > **Primary command:** `plasrip`  
 > **Main workflow:** `plasrip run`
@@ -69,7 +69,7 @@ PlasRiP is designed for Linux. **Conda is the recommended installation method** 
 
 ### Recommended: Conda
 
-Create a dedicated environment and install PlasRiP v0.3.0:
+Create a dedicated environment and install PlasRiP v0.3.1:
 
 ```bash
 conda create -n plasrip \
@@ -77,7 +77,7 @@ conda create -n plasrip \
   -c changan522 \
   -c conda-forge \
   -c bioconda \
-  python=3.11 plasrip=0.3.0 -y
+  python=3.11 plasrip=0.3.1 -y
 ```
 
 Activate the environment:
@@ -97,10 +97,10 @@ plasrip models --json
 Expected version:
 
 ```text
-0.3.0
+0.3.1
 ```
 
-The Conda package resolves the required runtime tools, including **Mash 2.3**, ABRicate, Prodigal, and MacSyFinder.
+The Conda package installs **Mash 2.3**, ABRicate 1.0.1, Prodigal and MacSyFinder 2.1.4.
 
 For ABRicate-based modules, confirm that the required databases are available:
 
@@ -110,24 +110,22 @@ abricate --list
 
 ### Alternative: install the GitHub wheel
 
-The wheel attached to the GitHub v0.3.0 release provides an alternative installation with `pip`. Download and verify it before installation:
+The wheel attached to the GitHub v0.3.1 release provides an alternative installation with `pip`. Download and verify it before installation:
 
 ```bash
-wget https://github.com/changan522/PlasRiP/releases/download/v0.3.0/plasrip-0.3.0-py3-none-any.whl
-wget https://github.com/changan522/PlasRiP/releases/download/v0.3.0/plasrip-0.3.0-py3-none-any.whl.sha256
-sha256sum -c plasrip-0.3.0-py3-none-any.whl.sha256
-python -m pip install ./plasrip-0.3.0-py3-none-any.whl
+wget https://github.com/changan522/PlasRiP/releases/download/v0.3.1/plasrip-0.3.1-py3-none-any.whl
+wget https://github.com/changan522/PlasRiP/releases/download/v0.3.1/plasrip-0.3.1-py3-none-any.whl.sha256
+sha256sum -c plasrip-0.3.1-py3-none-any.whl.sha256
+python -m pip install ./plasrip-0.3.1-py3-none-any.whl
 plasrip version
 ```
 
-The wheel includes the pretrained model and CONJScan resources. Python dependencies are installed by `pip`; external bioinformatics tools such as Mash 2.3, ABRicate, Prodigal, and MacSyFinder must be installed separately.
-
-The wheel download URLs and source tag become available after the GitHub `v0.3.0` Release is published.
+The wheel includes the pretrained model and CONJScan resources. `pip` installs the Python dependencies. Install Mash 2.3, ABRicate 1.0.1, Prodigal and MacSyFinder 2.1.4 separately.
 
 ### Installation from source
 
 ```bash
-git clone --branch v0.3.0 https://github.com/changan522/PlasRiP.git
+git clone --branch v0.3.1 https://github.com/changan522/PlasRiP.git
 cd PlasRiP
 conda env create -f environment.yml
 conda activate plasrip
@@ -146,7 +144,7 @@ python -m pip install -e . --no-deps
 
 MPC assignment and PGG contextualization require the external **PlasRiP Reference Database v3.0**. The database is versioned independently from the software and is not bundled inside the Python/conda package.
 
-MPC denotes a Mash-based plasmid cluster and does not claim equivalence with the published plasmid taxonomic unit framework. Software v0.3.0 requires the MPC-named database v3.0 (metadata schema 2.0). It uses `--mpc-threshold` and `--mpc-mash` in the CLI, and `run_mpc_assignment`, `mpc_threshold`, and `mpc_mash` in the Python API. Cluster membership, Mash settings, model weights, and assignment logic are unchanged.
+MPC denotes a Mash-based plasmid cluster and does not claim equivalence with the published plasmid taxonomic unit framework. Software v0.3.1 requires the MPC-named database v3.0 (metadata schema 2.0). The `assign` command uses `--mpc-threshold` and `--mash`, corresponding to `threshold` and `mash_cmd` in `run_mpc_assignment`. The `core` and `run` commands use `--mpc-threshold` and `--mpc-mash`, corresponding to `mpc_threshold` and `mpc_mash` in Python. Cluster membership, Mash settings and model weights are unchanged. If the member comparison fails to run, PlasRiP reports a failed assignment. The decision rules for completed comparisons are unchanged.
 
 Database release page:
 
@@ -385,6 +383,8 @@ plasrip run -i plasmid1.fasta plasmid2.fasta -o run_out
 
 PlasRiP validates missing, empty, malformed, and unexpanded wildcard input paths before analysis.
 
+Use unique file stems within a batch. For example, `sample.1.fa` and `sample.1.fasta` both produce the ID `sample.1`. The batch commands report both paths before resetting output files. Dots and leading zeros in IDs are preserved.
+
 MPC-related commands (`assign`, `core`, and `run`) require either:
 
 - `--database /path/to/PlasRiP_reference_database_v3.0`, or
@@ -417,7 +417,7 @@ Model-directory resolution follows this priority:
 
 ### MPC/PGG reference resources
 
-MPC/PGG metadata are **not bundled in the software package** in v0.3.0. They are provided by the external versioned reference database:
+MPC/PGG metadata are **not bundled in the software package** in v0.3.1. They are provided by the external versioned reference database:
 
 - `mash_index/`
 - `plasmid_reference_index.tsv`
@@ -434,7 +434,7 @@ Database release:
 The following command-line tools are used by PlasRiP:
 
 - `mash` — MPC assignment
-- `abricate` — AMR and replicon screening
+- `abricate` 1.0.1 — AMR and replicon screening
 - `prodigal` — ORF prediction
 - `macsyfinder` — mobility prediction
 
@@ -461,6 +461,10 @@ Typical outputs include:
 | `annotation_summary.tsv` | Integrated functional-annotation summary |
 | `summary.tsv` | Compact 25-column final integrated report |
 | `PlasRip.log` | Workflow log |
+
+For AMR and replicon scans, `0` means the scan completed without hits and `NA` means it failed. If a module completes at least one scan and finds no hits in the batch, its detail file contains only the header. Disabled or entirely failed scans do not produce a top-level hit table.
+
+The five analysis subcommands return `0` on success, `1` for sample failures and `2` for configuration or dependency errors. A failed batch may still contain valid rows from completed samples.
 
 The final `summary.tsv` columns are:
 
@@ -492,7 +496,7 @@ REPLICON_genes
 MOB
 ```
 
-`Predicted_host_confidence` is not reported in v0.3.0; raw model scores and host-set outputs are retained instead.
+PlasRiP v0.3.1 retains raw model scores and host-set outputs and omits `Predicted_host_confidence`.
 
 ---
 
@@ -534,6 +538,8 @@ If using a custom model, confirm that the required `.pth` and `.joblib` files ar
 
 ### External dependency missing
 
+`plasrip models --json` reports availability. Check `dependencies.abricate` and any `abricate_error` message. For a pass/fail installation check, run `python scripts/verify_install.py` from the source tree. The script returns `2` if a dependency, the model directory or a configured database fails validation.
+
 ```bash
 which mash
 which abricate
@@ -555,7 +561,7 @@ Confirm that the AMR and PlasmidFinder databases required by your workflow are a
 
 ## Python API
 
-The v0.3.0 package exposes the reference-database interface and major workflows:
+The v0.3.1 package exposes the reference-database interface and major workflows:
 
 ```python
 import plasrip
@@ -566,6 +572,7 @@ report = plasrip.validate_reference_database(
 
 result = plasrip.run_pipeline(
     input_fastas=["plasmid.fasta"],
+    model_dir=None,
     database_dir="/path/to/PlasRiP_reference_database_v3.0",
     out_dir="run_out",
 )
@@ -619,6 +626,7 @@ PlasRiP/
 ├── RELEASE_NOTES_v0.2.0.md
 ├── RELEASE_NOTES_v0.2.1.md
 ├── RELEASE_NOTES_v0.3.0.md
+├── RELEASE_NOTES_v0.3.1.md
 └── VERSION
 ```
 

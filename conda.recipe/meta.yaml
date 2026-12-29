@@ -1,5 +1,5 @@
 {% set name = "plasrip" %}
-{% set version = "0.3.0" %}
+{% set version = "0.3.1" %}
 
 package:
   name: {{ name|lower }}
@@ -28,7 +28,7 @@ requirements:
     - openpyxl >=3.1
     - pytorch >=2.0
     - mash =2.3
-    - abricate
+    - abricate =1.0.1
     - macsyfinder =2.1.4
     - prodigal
 

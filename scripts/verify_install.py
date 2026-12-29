@@ -30,6 +30,14 @@ def main() -> int:
         return rc
 
     payload = json.loads(buf.getvalue())
+    errors = [payload[key] for key in ("model_dir_error", "database_error") if key in payload]
+    for name, ok in payload["dependencies"].items():
+        if not ok:
+            errors.append(payload.get(f"{name}_error", f"Missing dependency: {name}"))
+    if errors:
+        for error in errors:
+            print(f"[FAIL] {error}", file=sys.stderr)
+        return 2
     print("[OK] `plasrip models --json` completed")
     print("[INFO] Dependency report keys:", ", ".join(sorted(payload.keys())))
 

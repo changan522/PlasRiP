@@ -8,7 +8,7 @@ ENV_NAME="${1:-plasrip-test}"
 python scripts/check_version_sync.py
 PKG_PATH="$(conda build "$ROOT_DIR/conda.recipe" --output)"
 
-conda create -n "$ENV_NAME" -y -c conda-forge -c bioconda python=3.10
+conda create -n "$ENV_NAME" -y -c conda-forge -c bioconda python=3.11
 conda install -n "$ENV_NAME" -y -c conda-forge -c bioconda "$PKG_PATH"
 
 echo

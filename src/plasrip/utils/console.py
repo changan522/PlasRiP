@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+from ..exceptions import PlasRipError, batch_failures
+
 RESET = "\033[0m"
 BOLD = "\033[1m"
 CYAN = "\033[96m"
@@ -63,6 +65,20 @@ def print_warn(message: str) -> None:
 
 def print_error(message: str) -> None:
     _write(f"{RED}[ERROR]{RESET} {message}")
+
+
+def run_command(runner, summary_key=None, **kwargs) -> int:
+    """Use the same exit codes for subcommands and standalone entry points."""
+    try:
+        result = runner(**kwargs)
+    except (PlasRipError, OSError) as exc:
+        print_error(str(exc))
+        return 2
+    failures = batch_failures(result[summary_key] if summary_key else result)
+    if failures:
+        print_error(f"{len(failures)} sample(s) failed. First error: {failures[0]}")
+        return 1
+    return 0
 
 
 def print_plasmid_header(index: int, total: int, fasta_path: str) -> None:

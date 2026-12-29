@@ -5,7 +5,7 @@ channels:
   - defaults
 
 dependencies:
-  - python=3.10
+  - python=3.11
   - pip
   - numpy>=1.24
   - pandas>=1.5
@@ -15,7 +15,7 @@ dependencies:
   - openpyxl>=3.1
   - pytorch>=2.0
   - mash=2.3
-  - abricate
+  - abricate=1.0.1
   - macsyfinder=2.1.4
   - prodigal
   - pytest>=7.0

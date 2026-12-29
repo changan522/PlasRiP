@@ -11,6 +11,7 @@ from typing import List, Optional
 import pandas as pd
 
 from .amr import run_abricate_on_fasta
+from .utils.fasta import validate_unique_ids
 
 def standardize_replicon_output(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
@@ -54,6 +55,7 @@ def run_replicon_typing(
     overwrite: bool = False,
     show_progress: bool = True,
 ) -> pd.DataFrame:
+    validate_unique_ids(input_fastas, key=os.path.basename)
     if os.path.exists(output) and not overwrite:
         raise FileExistsError(f"Output already exists: {output}. Use overwrite=True to replace it.")
     valid_fastas = [os.path.abspath(p) for p in input_fastas if os.path.isfile(p)]

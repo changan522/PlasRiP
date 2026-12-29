@@ -29,7 +29,9 @@ from .database import (
     validate_query_mash_parameters,
     validate_reference_sketch_sample,
 )
-from .exceptions import PlasRipConfigError
+from .exceptions import FATAL_ERRORS, PlasRipConfigError, record_failures
+from .utils.console import run_command
+from .utils.fasta import atomic_cache_file, fasta_cache_key, validate_unique_ids
 from .schemas import MPC_COLUMNS, MPC_HITS_COLUMNS, reorder_columns
 
 NETWORK_COVERAGE_CUTOFF = 0.6
@@ -56,22 +58,25 @@ def ensure_sketch(
 ) -> str:
     """Ensure a database-compatible Mash sketch exists for one query FASTA.
 
-    Existing same-name ``.msh`` files are reused only after ``mash info``
-    confirms that their hash function, seed, k-mer size, alphabet, sketch size,
-    and number of sketches match the active reference database. Newly generated
-    sketches explicitly set the database seed, k-mer size, and sketch size and
-    are validated immediately after creation.
+    Cache by input identity and sketch settings. Retain the compatibility check
+    for legacy sketches, but never assume a matching file name proves provenance.
     """
     fasta_path = os.path.abspath(fasta_path)
     prefix, _ = os.path.splitext(fasta_path)
-    msh_path = prefix + ".msh"
+    legacy_path = prefix + ".msh"
+    key = fasta_cache_key(fasta_path, mash_cmd, mash_k, mash_s, mash_seed)
+    msh_path = os.path.join(
+        os.path.dirname(fasta_path), ".plasrip-cache", key, os.path.basename(legacy_path)
+    )
 
-    if os.path.isfile(msh_path):
-        if database is not None:
-            info = inspect_mash_sketch(msh_path, mash_cmd)
-            validate_mash_sketch_compatibility(
-                database, info, label=f"Existing query sketch {msh_path}"
-            )
+    cached = os.path.isfile(msh_path) and os.path.getsize(msh_path) > 0
+    existing = msh_path if cached else legacy_path
+    if database is not None and os.path.isfile(existing):
+        info = inspect_mash_sketch(existing, mash_cmd)
+        validate_mash_sketch_compatibility(
+            database, info, label=f"Existing query sketch {existing}"
+        )
+    if cached:
         return msh_path
 
     cmd = [mash_cmd, "sketch"]
@@ -83,22 +88,22 @@ def ensure_sketch(
         cmd += ["-k", str(mash_k)]
     if mash_s is not None:
         cmd += ["-s", str(mash_s)]
-    cmd += ["-o", prefix, fasta_path]
 
-    try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except FileNotFoundError as e:
-        raise PlasRipConfigError(f"Mash executable not found: {mash_cmd!r}") from e
-    except subprocess.CalledProcessError as e:
-        log(f"[ERROR] mash sketch failed: {' '.join(cmd)}")
-        log(e.stderr)
-        raise
-
-    if database is not None:
-        info = inspect_mash_sketch(msh_path, mash_cmd)
-        validate_mash_sketch_compatibility(
-            database, info, label=f"Generated query sketch {msh_path}"
-        )
+    with atomic_cache_file(msh_path) as staged:
+        cmd += ["-o", os.path.splitext(staged)[0], fasta_path]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+        except FileNotFoundError as e:
+            raise PlasRipConfigError(f"Mash executable not found: {mash_cmd!r}") from e
+        except subprocess.CalledProcessError as e:
+            log(f"[ERROR] mash sketch failed: {' '.join(cmd)}")
+            log(e.stderr)
+            raise
+        if database is not None:
+            info = inspect_mash_sketch(staged, mash_cmd)
+            validate_mash_sketch_compatibility(
+                database, info, label=f"Generated query sketch {msh_path}"
+            )
     return msh_path
 
 
@@ -191,7 +196,7 @@ def mash_dist_pair(
     except subprocess.CalledProcessError as e:
         log(f"[ERROR] mash dist failed: {' '.join(cmd)}")
         log(e.stderr)
-        return None
+        raise
 
     for line in proc.stdout.strip().split("\n"):
         if not line.strip():
@@ -386,10 +391,14 @@ def assign_mpc(
         member_paths = mpc_to_members.get(mpc_id, [])
         if not member_paths:
             continue
-        (all_pass, max_d, avg_d, n_m,
-         cov, n_within, mean_in) = full_member_check(
-            query_msh, member_paths, threshold, mash_cmd, threads
-        )
+        try:
+            (all_pass, max_d, avg_d, n_m,
+             cov, n_within, mean_in) = full_member_check(
+                query_msh, member_paths, threshold, mash_cmd, threads
+            )
+        except (subprocess.CalledProcessError, OSError):
+            res["how_assigned"] = "failed"
+            return res
         member_stats[mpc_id] = {
             "all_pass": all_pass,
             "max_dist": max_d,
@@ -594,6 +603,7 @@ def run_mpc_assignment(
 ) -> pd.DataFrame:
     """Assign query plasmids to MPCs using a PlasRiP reference database."""
     global VERBOSE
+    validate_unique_ids(input_fastas, key=_normalise_query_id)
     VERBOSE = show_progress
 
     db = _database or load_database(database_dir, check_sketches=True)
@@ -652,7 +662,7 @@ def run_mpc_assignment(
                 fa, mash_cmd, threads, mash_k=db_k, mash_s=db_s,
                 mash_seed=db.mash_seed, database=db
             )
-        except PlasRipConfigError:
+        except FATAL_ERRORS:
             # Parameter/version incompatibilities affect scientific validity and
             # must abort the run rather than silently marking one query failed.
             raise
@@ -665,8 +675,11 @@ def run_mpc_assignment(
         query_msh_map[base] = query_msh
         try:
             lines = mash_dist_multi(query_msh, rep_paths, mash_cmd, threads)
+        except FATAL_ERRORS:
+            raise
         except Exception:
             log(f"[ERROR] mash dist (representatives) failed, skip: {base}")
+            query_msh_map[base] = None
             hits_by_plasmid[base] = []
             continue
 
@@ -680,6 +693,7 @@ def run_mpc_assignment(
         log(f"[HITS] {base}: {len(hits)} MPC(s) with dist <= {cutoff}")
 
     assignments: List[Dict[str, object]] = []
+    failures: List[str] = []
     for fa in input_paths:
         base = os.path.basename(fa)
         res = assign_mpc(
@@ -691,6 +705,8 @@ def run_mpc_assignment(
             mash_cmd=mash_cmd,
             threads=threads,
         )
+        if res["how_assigned"] == "failed":
+            failures.append(f"{base} :: MPC assignment failed")
         mpc_id = str(res.get("mpc_assigned", "NA"))
         if mpc_id and mpc_id != "NA":
             meta = mpc_meta.get(mpc_id, {})
@@ -730,6 +746,7 @@ def run_mpc_assignment(
     log(f"[DONE] total plasmids   : {n_total}")
     log(f"[DONE] assigned to MPC  : {n_assigned}")
     log(f"[DONE] assigned PGG     : {n_pgg}")
+    record_failures(df_assign, failures)
     return df_assign
 
 
@@ -768,9 +785,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def main(argv: Optional[List[str]] = None) -> None:
+def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
-    run_mpc_assignment(
+    return run_command(
+        run_mpc_assignment,
         input_fastas=args.input,
         database_dir=args.database,
         output=args.output,
@@ -784,6 +802,6 @@ def main(argv: Optional[List[str]] = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
 
 run_assign = run_mpc_assignment

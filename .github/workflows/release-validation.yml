@@ -39,7 +39,7 @@ jobs:
           python - <<'PY'
           import hashlib, os, pathlib, shutil
           build = pathlib.Path(os.environ['RUNNER_TEMP']) / 'plasrip-conda' / 'linux-64'
-          files = list(build.glob('plasrip-0.3.0-*.conda')) + list(build.glob('plasrip-0.3.0-*.tar.bz2'))
+          files = list(build.glob('plasrip-0.3.1-*.conda')) + list(build.glob('plasrip-0.3.1-*.tar.bz2'))
           if len(files) != 1:
               raise SystemExit('Expected one Python 3.11 conda package.')
           out = pathlib.Path('release_artifacts')
@@ -51,7 +51,7 @@ jobs:
       - name: Upload the tested conda package
         uses: actions/upload-artifact@v4
         with:
-          name: plasrip-0.3.0-conda-linux-64
+          name: plasrip-0.3.1-conda-linux-64
           path: release_artifacts/
           if-no-files-found: error
           retention-days: 14

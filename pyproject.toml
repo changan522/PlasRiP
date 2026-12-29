@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "PlasRip"
-version = "0.3.0"
+version = "0.3.1"
 description = "Plasmid candidate host-spectrum prediction with database-backed MPC assignment, PGG contextualization, and integrated annotation."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -30,7 +30,9 @@ from .schemas import (
     empty_mpc_hits_df,
     reorder_columns,
 )
+from .exceptions import FATAL_ERRORS, batch_failures, record_failures
 from .utils.console import (
+    run_command,
     print_done,
     print_error,
     print_final_summary,
@@ -40,12 +42,13 @@ from .utils.console import (
     print_step,
     print_warn,
 )
-from .utils.io import append_tsv, ensure_dir, reset_tsv
+from .utils.fasta import validate_unique_ids
+from .utils.io import append_tsv, ensure_dir, reset_tsv, write_tsv
 from .utils.logging import close_logger, setup_logger
 
 
 def _norm_plasmid_key(x: object) -> str:
-    return Path(str(x)).stem if x is not None else ""
+    return Path(str(x)).name if x is not None else ""
 
 
 def _standardize_mpc_df(mpc_df: pd.DataFrame) -> pd.DataFrame:
@@ -233,6 +236,18 @@ def _append_core_outputs(results: dict, out_root: Path, output_all_scores: bool 
         append_tsv(results["all_scores"], out_root / DEFAULT_HOSTRANGE_ALL_SCORES_OUT)
 
 
+def _write_empty_mpc_hits(results: dict, out_root: Path) -> None:
+    hits = results["mpc_hits"]
+    assignments = results["mpc"]
+    if not hits.empty or hits.columns.empty or assignments.empty:
+        return
+    if "how_assigned" in assignments and assignments["how_assigned"].eq("failed").all():
+        return
+    path = out_root / f"{DEFAULT_MPC_OUT}{DEFAULT_MPC_HITS_SUFFIX}"
+    if not path.exists():
+        write_tsv(hits, path)
+
+
 def run_core_analysis(
     input_fastas: list[str],
     model_dir: str | None,
@@ -260,6 +275,7 @@ def run_core_analysis(
     _mpc_meta_lookup=None,
     _mpc_annotation=None,
 ) -> dict:
+    validate_unique_ids(input_fastas)
     out_root = ensure_dir(out_dir, overwrite=overwrite)
     logger = setup_logger("plasrip.core", log_file or str(out_root / DEFAULT_CORE_LOG_NAME), quiet=True)
 
@@ -276,7 +292,8 @@ def run_core_analysis(
 
     frames = {k: [] for k in ["hostrange","top_hits","taxonomy","set_df","mpc","mpc_hits","core_summary","all_scores"]}
     total = len(input_fastas)
-    completed = failed = 0
+    completed = 0
+    failures: list[str] = []
 
     try:
         _reset_core_outputs(out_root, output_all_scores=output_all_scores)
@@ -308,6 +325,7 @@ def run_core_analysis(
                     log_file=None, quiet=True,
                 )
                 hr = host_results.get("hostrange", pd.DataFrame())
+                host_errors = batch_failures(hr, f"{name} :: no host prediction rows produced")
                 if not hr.empty and not quiet:
                     row = hr.iloc[0]
                     print_done(
@@ -327,13 +345,14 @@ def run_core_analysis(
                     _mpc_meta_lookup=mpc_lookup,
                 )
                 mpc_df = _standardize_mpc_df(mpc_raw)
+                assignment_errors = batch_failures(mpc_raw, f"{name} :: no assignment rows produced")
                 hits_path = Path(str(mpc_out) + DEFAULT_MPC_HITS_SUFFIX)
                 mpc_hits = (
-                    _standardize_mpc_hits_df(pd.read_csv(hits_path, sep="\t", keep_default_na=False))
+                    _standardize_mpc_hits_df(pd.read_csv(hits_path, sep="\t", keep_default_na=False, dtype={"PLASMID": str, "Representative": str}))
                     if hits_path.is_file() else empty_mpc_hits_df()
                 )
 
-                if not mpc_df.empty and not quiet:
+                if not assignment_errors and not quiet:
                     prow = mpc_df.iloc[0]
                     print_done(
                         f"{name} :: MPC={prow.get('MPC', 'NA')} "
@@ -353,17 +372,26 @@ def run_core_analysis(
                     frames[key].append(results.get(key, pd.DataFrame()))
                 if output_all_scores and "all_scores" in results:
                     frames["all_scores"].append(results["all_scores"])
-                completed += 1
+                if host_errors or assignment_errors:
+                    failures.append(" / ".join(host_errors + assignment_errors))
+                    logger.error("%s", failures[-1])
+                    if not quiet:
+                        print_error(failures[-1])
+                else:
+                    completed += 1
+            except FATAL_ERRORS:
+                logger.exception("Fatal error while processing %s", fasta)
+                raise
             except Exception as exc:  # pragma: no cover - external tools/runtime
-                failed += 1
+                failures.append(f"{name} :: {exc}")
                 logger.exception("Failed plasmid: %s", fasta)
                 if not quiet:
                     print_error(f"{name} :: {exc}")
 
         if not quiet:
-            print_final_summary(total=total, completed=completed, failed=failed, out_dir=out_root)
+            print_final_summary(total=total, completed=completed, failed=len(failures), out_dir=out_root)
 
-        return {
+        output = {
             "hostrange": pd.concat(frames["hostrange"], ignore_index=True) if frames["hostrange"] else pd.DataFrame(),
             "top_hits": pd.concat(frames["top_hits"], ignore_index=True) if frames["top_hits"] else pd.DataFrame(),
             "taxonomy": pd.concat(frames["taxonomy"], ignore_index=True) if frames["taxonomy"] else pd.DataFrame(),
@@ -373,6 +401,9 @@ def run_core_analysis(
             "core_summary": pd.concat(frames["core_summary"], ignore_index=True) if frames["core_summary"] else pd.DataFrame(columns=CORE_SUMMARY_COLUMNS),
             "all_scores": pd.concat(frames["all_scores"], ignore_index=True) if frames["all_scores"] else pd.DataFrame(),
         }
+        _write_empty_mpc_hits(output, out_root)
+        record_failures(output["core_summary"], failures)
+        return output
     finally:
         close_logger(logger)
 
@@ -402,9 +433,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main() -> int:
     args = build_parser().parse_args()
-    run_core_analysis(
+    return run_command(
+        run_core_analysis, "core_summary",
         input_fastas=args.input, model_dir=args.model_dir, database_dir=args.database,
         out_dir=args.out_dir, topk=args.topk, score_delta=args.score_delta,
         tax_level=args.tax_level, range_threshold_narrow=args.range_threshold_narrow,
@@ -418,4 +450,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

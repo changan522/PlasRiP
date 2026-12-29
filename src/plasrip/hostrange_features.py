@@ -34,7 +34,7 @@ import pandas as pd
 from Bio import SeqIO
 
 from .exceptions import PlasRipDependencyError
-from .utils.fasta import get_plasmid_id_from_fasta, validate_fastas
+from .utils.fasta import atomic_cache_file, fasta_cache_key, get_plasmid_id_from_fasta, validate_fastas
 from .utils.validate import validate_model_dir
 
 
@@ -218,7 +218,7 @@ def check_prodigal_available() -> str:
 
 def get_plasmid_cds_path(fasta_path: str, cds_dir: str) -> str:
     base = os.path.splitext(os.path.basename(fasta_path))[0]
-    return os.path.join(cds_dir, base + ".cds.fna")
+    return os.path.join(cds_dir, fasta_cache_key(fasta_path), base + ".cds.fna")
 
 
 def run_prodigal(in_fna: str, out_cds_fna: str, quiet: bool = True) -> str:
@@ -385,7 +385,8 @@ def compute_plasmid_codon_feature_from_fasta(fasta_path: str, cds_dir: str) -> n
 
     if not (os.path.exists(cds_path) and os.path.getsize(cds_path) > 0):
         try:
-            run_prodigal(fasta_path, cds_path, quiet=True)
+            with atomic_cache_file(cds_path) as staged:
+                run_prodigal(fasta_path, staged, quiet=True)
             logging.info("[Prodigal] success mode=meta input=%s", os.path.basename(fasta_path))
         except Exception as exc:
             logging.warning(
@@ -437,7 +438,8 @@ def prepare_orf_features(
             used_mode = "cached_meta"
         else:
             try:
-                run_prodigal(fasta, cds_path, quiet=True)
+                with atomic_cache_file(cds_path) as staged:
+                    run_prodigal(fasta, staged, quiet=True)
                 success = True
             except Exception as exc:
                 logging.warning("[Prodigal] ORF preparation failed for %s: %s", fasta, exc)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .amr import run_amr_pipeline, summarize_amr_hits
+from .amr import AbricateRunError, run_amr_pipeline, summarize_amr_hits
 from .config import (
     DEFAULT_AMR_DB,
     DEFAULT_AMR_OUT,
@@ -31,7 +31,9 @@ from .schemas import (
     ensure_columns,
     reorder_columns,
 )
+from .exceptions import FATAL_ERRORS, record_failures
 from .utils.console import (
+    run_command,
     print_done,
     print_error,
     print_final_summary,
@@ -41,7 +43,7 @@ from .utils.console import (
     print_step,
 )
 from .utils.fasta import validate_fastas
-from .utils.io import append_tsv, ensure_dir, reset_tsv
+from .utils.io import append_tsv, ensure_dir, reset_tsv, write_tsv
 from .utils.logging import close_logger, setup_logger
 from .utils.validate import check_dependencies
 
@@ -107,6 +109,16 @@ def _append_annotation_outputs(results: dict[str, pd.DataFrame], out_root: Path)
         append_tsv(results["annotation_summary"], out_root / DEFAULT_ANNOTATION_SUMMARY_OUT)
 
 
+def _write_empty_annotation_hits(results: dict, out_root: Path) -> None:
+    # Wait for the batch: a later hit may have more columns than a zero-hit scan.
+    # Disabled or entirely failed scans have no columns and must stay absent.
+    for key, filename in (("amr", DEFAULT_AMR_OUT), ("replicon", DEFAULT_REPLICON_OUT)):
+        table = results[key]
+        path = out_root / filename
+        if table.empty and len(table.columns) and not path.exists():
+            write_tsv(table, path)
+
+
 def run_annotation(
     input_fastas: list[str],
     out_dir: str,
@@ -140,7 +152,20 @@ def run_annotation(
     ann_frames: list[pd.DataFrame] = []
     total = len(fastas)
     completed = 0
-    failed = 0
+    failures: list[str] = []
+
+    def collect_scan(results: dict[str, pd.DataFrame], key: str, runner, **kwargs) -> None:
+        """Keep successful empty tables. A failed scan has no entry in results."""
+        try:
+            results[key] = runner(**kwargs)
+        except AbricateRunError as exc:
+            scan_errors.append(f"{key}: {exc}")
+            logger.error("%s: %s", key, exc)
+            if not quiet:
+                print_error(f"{key}: {exc}")
+            if overwrite:
+                # A failed scan cannot replace a previous per-sample hit table.
+                Path(kwargs["output"]).unlink(missing_ok=True)
 
     try:
         check_dependencies(
@@ -164,12 +189,14 @@ def run_annotation(
             logger.info("Start plasmid: %s", fasta)
 
             try:
+                scan_errors: list[str] = []
                 results: dict[str, pd.DataFrame] = {}
 
                 if with_amr:
                     if not quiet:
                         print_step(name, "AMR detection")
-                    results["amr"] = run_amr_pipeline(
+                    collect_scan(
+                        results, "amr", run_amr_pipeline,
                         input_fastas=[fasta],
                         output=str(workdir / DEFAULT_AMR_OUT),
                         db=amr_db,
@@ -178,13 +205,14 @@ def run_annotation(
                         mincov=abricate_mincov,
                         show_progress=False,
                     )
-                    if not quiet:
+                    if not quiet and "amr" in results:
                         print_done(f"{name} :: AMR done")
 
                 if with_replicon:
                     if not quiet:
                         print_step(name, "Replicon typing")
-                    results["replicon"] = run_replicon_typing(
+                    collect_scan(
+                        results, "replicon", run_replicon_typing,
                         input_fastas=[fasta],
                         output=str(workdir / DEFAULT_REPLICON_OUT),
                         threads=threads,
@@ -193,7 +221,7 @@ def run_annotation(
                         overwrite=True,
                         show_progress=False,
                     )
-                    if not quiet:
+                    if not quiet and "replicon" in results:
                         print_done(f"{name} :: replicon done")
 
                 if with_mobility:
@@ -225,7 +253,7 @@ def run_annotation(
                                 mob_call = "pNT"
                         print_done(f"{name} :: mobility={mob_call}")
 
-                if not results:
+                if not results and not (with_amr or with_replicon):
                     results["annotation_summary"] = empty_annotation_summary_df()
                 else:
                     results["annotation_summary"] = build_annotation_summary(
@@ -234,6 +262,10 @@ def run_annotation(
                         replicon_df=results.get("replicon"),
                         mobility_df=results.get("mobility"),
                     )
+                    if with_amr and "amr" not in results:
+                        results["annotation_summary"]["AMR_hits"] = "NA"
+                    if with_replicon and "replicon" not in results:
+                        results["annotation_summary"]["REPLICON_hits"] = "NA"
 
                 _append_annotation_outputs(results, out_root)
 
@@ -245,25 +277,34 @@ def run_annotation(
                     mob_frames.append(results["mobility"])
                 ann_frames.append(results["annotation_summary"])
 
-                completed += 1
+                if scan_errors:
+                    failures.append(f"{name} :: {' / '.join(scan_errors)}")
+                else:
+                    completed += 1
                 if not quiet:
                     print_done(f"{name} :: annotation summary appended")
+            except FATAL_ERRORS:
+                logger.exception("Fatal error while processing %s", fasta)
+                raise
             except Exception as exc:  # pragma: no cover
-                failed += 1
+                failures.append(f"{name} :: {exc}")
                 logger.exception("Failed plasmid: %s", fasta)
                 if not quiet:
                     print_error(f"{name} :: {exc}")
                 continue
 
         if not quiet:
-            print_final_summary(total=total, completed=completed, failed=failed, out_dir=out_root)
+            print_final_summary(total=total, completed=completed, failed=len(failures), out_dir=out_root)
 
-        return {
+        output = {
             "amr": pd.concat(amr_frames, ignore_index=True) if amr_frames else pd.DataFrame(),
             "replicon": pd.concat(rep_frames, ignore_index=True) if rep_frames else pd.DataFrame(),
             "mobility": pd.concat(mob_frames, ignore_index=True) if mob_frames else pd.DataFrame(),
             "annotation_summary": pd.concat(ann_frames, ignore_index=True) if ann_frames else empty_annotation_summary_df(),
         }
+        _write_empty_annotation_hits(output, out_root)
+        record_failures(output["annotation_summary"], failures)
+        return output
     finally:
         close_logger(logger)
 
@@ -296,9 +337,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main() -> int:
     args = build_parser().parse_args()
-    run_annotation(
+    return run_command(
+        run_annotation, "annotation_summary",
         input_fastas=args.input,
         out_dir=args.out_dir,
         with_amr=args.with_amr,
@@ -324,4 +366,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

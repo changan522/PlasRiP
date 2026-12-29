@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .annotate import run_annotation
+from .annotate import _write_empty_annotation_hits, run_annotation
 from .config import (
     DEFAULT_AMR_OUT,
     DEFAULT_ANNOTATION_SUMMARY_OUT,
@@ -30,10 +30,12 @@ from .config import (
     DEFAULT_REPLICON_OUT,
     DEFAULT_SUMMARY_OUT,
 )
-from .core import _mpc_annotation_table, run_core_analysis
+from .core import _mpc_annotation_table, _write_empty_mpc_hits, run_core_analysis
 from .database import build_assignment_indexes, load_database, mpc_metadata_lookup
 from .schemas import SUMMARY_COLUMNS, empty_summary_df, reorder_columns
+from .exceptions import FATAL_ERRORS, batch_failures, record_failures
 from .utils.console import (
+    run_command,
     print_done,
     print_error,
     print_final_summary,
@@ -42,12 +44,13 @@ from .utils.console import (
     print_plasmid_header,
     print_step,
 )
+from .utils.fasta import validate_unique_ids
 from .utils.io import append_tsv, ensure_dir, reset_tsv
 from .utils.logging import close_logger, setup_logger
 
 
 def _norm_plasmid_key(x: object) -> str:
-    return Path(str(x)).stem if x is not None else ""
+    return Path(str(x)).name if x is not None else ""
 
 
 def _first_row(df: pd.DataFrame) -> dict:
@@ -178,6 +181,7 @@ def run_pipeline(
     log_file: str | None = None,
     quiet: bool = False,
 ) -> dict:
+    validate_unique_ids(input_fastas)
     out_root = ensure_dir(out_dir, overwrite=overwrite)
     logger = setup_logger("plasrip.pipeline", log_file or str(out_root / DEFAULT_LOG_NAME), quiet=True)
 
@@ -196,7 +200,7 @@ def run_pipeline(
     all_score_frames: list[pd.DataFrame] = []
     total = len(input_fastas)
     completed = 0
-    failed = 0
+    failures: list[str] = []
 
     try:
         # Resolve and validate the database once for the whole workflow.
@@ -255,9 +259,11 @@ def run_pipeline(
                     _mpc_meta_lookup=mpc_lookup,
                     _mpc_annotation=mpc_annotation,
                 )
-                core_row = _first_row(core_results.get("core_summary", pd.DataFrame()))
+                core_summary = core_results.get("core_summary", pd.DataFrame())
+                core_errors = batch_failures(core_summary, f"{name} :: no core summary rows produced")
+                core_row = _first_row(core_summary)
 
-                if not quiet:
+                if not quiet and not core_errors:
                     print_step(name, "Host-range prediction")
                     print_done(f"top1                  : {_fmt(core_row.get('Predicted_host_top1'))}")
                     print_done(f"host set size         : {_fmt(core_row.get('Predicted_host_set_size'))}")
@@ -297,9 +303,14 @@ def run_pipeline(
                     quiet=True,
                     show_header=False,
                 )
-                ann_row = _first_row(ann_results.get("annotation_summary", pd.DataFrame()))
+                ann_summary = ann_results.get("annotation_summary", pd.DataFrame())
+                ann_errors = batch_failures(
+                    ann_summary, f"{name} :: no annotation summary rows produced"
+                    if with_amr or with_replicon or with_mobility else None,
+                )
+                ann_row = _first_row(ann_summary)
 
-                if not quiet:
+                if not quiet and not ann_errors:
                     print_step(name, "AMR detection")
                     print_done(f"AMR hits              : {_fmt(ann_row.get('AMR_hits'))}")
                     genes = _shorten(ann_row.get("AMR_genes"), max_len=90)
@@ -341,25 +352,34 @@ def run_pipeline(
                 if output_all_scores and "all_scores" in results:
                     all_score_frames.append(results["all_scores"])
 
-                completed += 1
-                if not quiet:
+                if core_errors or ann_errors:
+                    failures.append(" / ".join(core_errors + ann_errors))
+                    logger.error("%s", failures[-1])
+                    if not quiet:
+                        print_error(failures[-1])
+                else:
+                    completed += 1
+                if not quiet and not (core_errors or ann_errors):
                     print_step(name, "Final summary")
                     print_done("core summary          : appended")
                     print_done("annotation summary    : appended")
                     print_done("final summary         : appended")
                     sys.stderr.write("\n")
                     sys.stderr.flush()
+            except FATAL_ERRORS:
+                logger.exception("Fatal error while processing %s", fasta)
+                raise
             except Exception as exc:
-                failed += 1
+                failures.append(f"{name} :: {exc}")
                 logger.exception("Failed plasmid: %s", fasta)
                 if not quiet:
                     print_error(f"{name} :: {exc}")
                 continue
 
         if not quiet:
-            print_final_summary(total=total, completed=completed, failed=failed, out_dir=out_root)
+            print_final_summary(total=total, completed=completed, failed=len(failures), out_dir=out_root)
 
-        return {
+        output = {
             "hostrange": pd.concat(hostrange_frames, ignore_index=True) if hostrange_frames else pd.DataFrame(),
             "top_hits": pd.concat(top_hit_frames, ignore_index=True) if top_hit_frames else pd.DataFrame(),
             "taxonomy": pd.concat(taxonomy_frames, ignore_index=True) if taxonomy_frames else pd.DataFrame(),
@@ -374,6 +394,10 @@ def run_pipeline(
             "summary": pd.concat(summary_frames, ignore_index=True) if summary_frames else empty_summary_df(),
             "all_scores": pd.concat(all_score_frames, ignore_index=True) if all_score_frames else pd.DataFrame(),
         }
+        _write_empty_mpc_hits(output, out_root)
+        _write_empty_annotation_hits(output, out_root)
+        record_failures(output["summary"], failures)
+        return output
     finally:
         close_logger(logger)
 
@@ -420,9 +444,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main() -> int:
     args = build_parser().parse_args()
-    run_pipeline(
+    return run_command(
+        run_pipeline, "summary",
         input_fastas=args.input,
         out_dir=args.out_dir,
         model_dir=args.model_dir,
@@ -461,4 +486,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

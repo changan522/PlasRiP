@@ -25,3 +25,20 @@ class PlasRipModelError(PlasRipError):
 
 class PlasRipDataError(PlasRipError):
     """Raised when bundled or reference data are missing or malformed."""
+
+
+# Retrying another sample cannot repair a shared configuration or dependency.
+FATAL_ERRORS = (PlasRipConfigError, PlasRipDependencyError, PlasRipModelError, PlasRipDataError)
+
+
+def record_failures(table, failures) -> None:
+    """Pass sample errors to the caller without changing TSV columns or result keys."""
+    if failures:
+        table.attrs["plasrip_failures"] = tuple(failures)
+
+
+def batch_failures(table, missing=None) -> tuple[str, ...]:
+    failures = table.attrs.get("plasrip_failures", ())
+    if not failures and missing and table.empty:
+        return (missing,)
+    return failures

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 from ..config import (
@@ -14,9 +16,42 @@ from ..config import (
 from ..exceptions import PlasRipConfigError, PlasRipDependencyError, PlasRipModelError
 from ..database import validate_database_dir as _validate_database_dir
 
+REQUIRED_ABRICATE_VERSION = "1.0.1"
+
 
 def check_external_dependency(cmd: str) -> bool:
     return shutil.which(cmd) is not None
+
+
+def require_abricate_version() -> None:
+    """Fail before annotation when the active ABRicate is not version 1.0.1."""
+    executable = shutil.which("abricate")
+    if executable is None:
+        raise PlasRipDependencyError("Required dependency not found on PATH: abricate (requires 1.0.1)")
+    try:
+        result = subprocess.run(
+            [executable, "--version"], capture_output=True, text=True, check=False, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PlasRipDependencyError(
+            f"Could not check ABRicate version at {executable}: {exc}"
+        ) from exc
+
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
+    if result.returncode != 0:
+        raise PlasRipDependencyError(
+            f"'abricate --version' failed (exit {result.returncode}): {output[:200]}"
+        )
+    match = re.search(r"^\s*abricate\s+v?(\d+(?:\.\d+){1,2})\s*$", output, re.IGNORECASE | re.MULTILINE)
+    if match is None:
+        raise PlasRipDependencyError(
+            f"Could not read ABRicate version from 'abricate --version': {output[:200]!r}"
+        )
+    if match.group(1) != REQUIRED_ABRICATE_VERSION:
+        raise PlasRipDependencyError(
+            f"ABRicate {match.group(1)} found at {executable}; PlasRiP requires ABRicate "
+            f"{REQUIRED_ABRICATE_VERSION}. Install abricate={REQUIRED_ABRICATE_VERSION} in the active Conda environment."
+        )
 
 
 def check_dependencies(
@@ -34,6 +69,8 @@ def check_dependencies(
     for name, (needed, ok) in checks.items():
         if needed and not ok:
             raise PlasRipDependencyError(f"Required dependency not found on PATH: {name}")
+    if need_abricate:
+        require_abricate_version()
     return {name: ok for name, (_, ok) in checks.items()}
 
 

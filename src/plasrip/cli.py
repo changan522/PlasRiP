@@ -12,16 +12,16 @@ from .assign import run_mpc_assignment
 from .config import DEFAULT_SCORE_DELTA
 from .core import run_core_analysis
 from .database import validate_database_dir
-from .exceptions import PlasRipError
+from .exceptions import PlasRipDependencyError, PlasRipError
 from .pipeline import run_pipeline
 from .predict import run_host_prediction
-from .utils.console import HEADER_ART, print_error, print_header, print_info
-from .utils.validate import check_dependencies, validate_model_dir
+from .utils.console import HEADER_ART, print_error, print_header, print_info, run_command
+from .utils.validate import check_dependencies, require_abricate_version, validate_model_dir
 
 try:
     __version__ = version("PlasRip")
 except PackageNotFoundError:
-    __version__ = "0.3.0"
+    __version__ = "0.3.1"
 
 
 def _json_default(obj):
@@ -31,7 +31,8 @@ def _json_default(obj):
 
 
 def _cmd_predict(args) -> int:
-    run_host_prediction(
+    return run_command(
+        run_host_prediction, "hostrange",
         input_fastas=args.input, model_dir=args.model_dir, out_dir=args.out_dir,
         topk=args.topk, score_delta=args.score_delta, tax_level=args.tax_level,
         range_threshold_narrow=args.range_threshold_narrow,
@@ -40,21 +41,21 @@ def _cmd_predict(args) -> int:
         keep_intermediate=args.keep_intermediate, threads=args.threads,
         overwrite=args.overwrite, log_file=args.log_file, quiet=args.quiet,
     )
-    return 0
 
 
 def _cmd_assign(args) -> int:
-    run_mpc_assignment(
+    return run_command(
+        run_mpc_assignment,
         input_fastas=args.input, database_dir=args.database, output=args.output,
         threshold=args.mpc_threshold, threads=args.threads, mash_cmd=args.mash,
         mash_k=args.mash_k, mash_s=args.mash_sketch_size,
         show_progress=not args.quiet,
     )
-    return 0
 
 
 def _cmd_core(args) -> int:
-    run_core_analysis(
+    return run_command(
+        run_core_analysis, "core_summary",
         input_fastas=args.input, model_dir=args.model_dir, database_dir=args.database,
         out_dir=args.out_dir, topk=args.topk, score_delta=args.score_delta,
         tax_level=args.tax_level, range_threshold_narrow=args.range_threshold_narrow,
@@ -65,11 +66,11 @@ def _cmd_core(args) -> int:
         keep_intermediate=args.keep_intermediate, threads=args.threads,
         overwrite=args.overwrite, log_file=args.log_file, quiet=args.quiet,
     )
-    return 0
 
 
 def _cmd_annotate(args) -> int:
-    run_annotation(
+    return run_command(
+        run_annotation, "annotation_summary",
         input_fastas=args.input, out_dir=args.out_dir,
         with_amr=args.with_amr, with_replicon=args.with_replicon,
         with_mobility=args.with_mobility, amr_db=args.amr_db,
@@ -82,11 +83,11 @@ def _cmd_annotate(args) -> int:
         models_dir=args.models_dir, threads=args.threads, overwrite=args.overwrite,
         log_file=args.log_file, quiet=args.quiet,
     )
-    return 0
 
 
 def _cmd_run(args) -> int:
-    run_pipeline(
+    return run_command(
+        run_pipeline, "summary",
         input_fastas=args.input, out_dir=args.out_dir, model_dir=args.model_dir,
         database_dir=args.database, topk=args.topk, score_delta=args.score_delta,
         tax_level=args.tax_level, range_threshold_narrow=args.range_threshold_narrow,
@@ -106,7 +107,6 @@ def _cmd_run(args) -> int:
         threads=args.threads, overwrite=args.overwrite, log_file=args.log_file,
         quiet=args.quiet,
     )
-    return 0
 
 
 def _cmd_version(args) -> int:
@@ -127,6 +127,12 @@ def _cmd_models(args) -> int:
         "plasrip_version": __version__,
         "dependencies": check_dependencies(),
     }
+    if report["dependencies"]["abricate"]:
+        try:
+            require_abricate_version()
+        except PlasRipDependencyError as exc:
+            report["dependencies"]["abricate"] = False
+            report["abricate_error"] = str(exc)
     try:
         report["model_dir"] = validate_model_dir(args.model_dir)
     except Exception as exc:
@@ -144,7 +150,10 @@ def _cmd_models(args) -> int:
         print_info(f"PlasRiP {__version__}")
         print_info("Dependencies:")
         for name, ok in report["dependencies"].items():
-            print(f"  - {name}: {'OK' if ok else 'MISSING'}")
+            if name == "abricate" and "abricate_error" in report:
+                print(f"  - abricate: ERROR ({report['abricate_error']})")
+            else:
+                print(f"  - {name}: {'OK' if ok else 'MISSING'}")
         if "model_dir" in report:
             print_info(f"Host-range model: {report['model_dir']['root']}")
         elif "model_dir_error" in report:
@@ -345,7 +354,7 @@ class PlasRipArgumentParser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = PlasRipArgumentParser(prog="plasrip", description="PlasRiP v0.3 command line interface")
+    parser = PlasRipArgumentParser(prog="plasrip", description="PlasRiP v0.3.1 command line interface")
     subparsers = parser.add_subparsers(dest="command")
     add_run_parser(subparsers)
     add_predict_parser(subparsers)
